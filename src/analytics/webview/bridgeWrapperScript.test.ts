@@ -73,6 +73,34 @@ describe('buildBridgeWrapperScript', () => {
     expect(window.metarouterBridge).toBeUndefined();
   });
 
+  it('defines the bridge only on pages matching a wildcard rule', () => {
+    const rules = ['https://www.example.com', 'https://*.example.dev'];
+    const defined = (origin: string) =>
+      runInPage(buildBridgeWrapperScript(rules), { origin }).window
+        .metarouterBridge !== undefined;
+    expect(defined('https://www.example.com')).toBe(true);
+    expect(defined('https://pay.uat.example.dev')).toBe(true);
+    expect(defined('https://example.dev')).toBe(false);
+    expect(defined('https://evilexample.dev')).toBe(false);
+    expect(defined('null')).toBe(false);
+  });
+
+  it('ignores page-patched string and regex methods', () => {
+    const { window } = runInPage(
+      buildBridgeWrapperScript(['https://*.example.com']),
+      {
+        origin: 'https://evil.example.net',
+        // Through literals: the sandbox's own intrinsics, not the String
+        // global runInPage passes in from the test realm.
+        pageScript:
+          "''.constructor.prototype.slice = function () { return '.example.com'; };" +
+          "''.constructor.prototype.indexOf = function () { return 0; };" +
+          '/x/.constructor.prototype.test = function () { return true; };',
+      }
+    );
+    expect(window.metarouterBridge).toBeUndefined();
+  });
+
   it('posts a prefixed envelope that round-trips through the parser', () => {
     const page = runInPage(buildBridgeWrapperScript([ORIGIN]));
     page.window.metarouterBridge.track('Added', { sku: 'A1' });
@@ -215,6 +243,22 @@ describe('buildReplyScript', () => {
     );
     vm.runInContext(buildReplyScript('{}', [ORIGIN]), page.context);
     expect(received).toHaveLength(0);
+  });
+
+  it('delivers to a page matching a wildcard rule, and not to the bare domain', () => {
+    const deliver = (origin: string) => {
+      const page = runInPage(buildBridgeWrapperScript([origin]), { origin });
+      const received: unknown[] = [];
+      page.window[NATIVE_CHANNEL_NAME].onmessage = (e: unknown) =>
+        received.push(e);
+      vm.runInContext(
+        buildReplyScript('{}', ['https://*.example.com']),
+        page.context
+      );
+      return received.length;
+    };
+    expect(deliver('https://pay.example.com')).toBe(1);
+    expect(deliver('https://example.com')).toBe(0);
   });
 
   it('uses the given message prefix', () => {

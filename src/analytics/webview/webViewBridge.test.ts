@@ -55,6 +55,10 @@ describe('attachWebViewBridge', () => {
     [['https://shop.example.com/'], 'invalid origin rules'],
     [['https://shop.example.com/path'], 'invalid origin rules'],
     [['shop.example.com'], 'invalid origin rules'],
+    [['https://www.*'], 'invalid origin rules'],
+    [['https://*.com'], 'invalid origin rules'],
+    // Strict: one bad rule refuses the whole list, valid wildcards included.
+    [['https://*.example.com', 'https://www.*'], 'invalid origin rules'],
   ])('refuses %p with a warning and inert props', (origins, text) => {
     const bridge = attachWebViewBridge(ref, origins, processor);
     // Empty, not undefined: safe to join with a host script.
@@ -78,6 +82,46 @@ describe('attachWebViewBridge', () => {
     );
     expect(bridge.onMessage(bridgeMessage('m1'))).toBe(true);
     expect(received).toHaveLength(1);
+  });
+
+  it('accepts subdomain wildcard rules, normalized like exact ones', () => {
+    const bridge = attachWebViewBridge(
+      ref,
+      [
+        'https://www.example.com',
+        'https://*.example.com',
+        'https://*.Example.DEV:443',
+      ],
+      processor
+    );
+    expect(bridge.injectedJavaScriptBeforeContentLoaded).toContain(
+      JSON.stringify([
+        'https://www.example.com',
+        'https://*.example.com',
+        'https://*.example.dev',
+      ])
+    );
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('admits wildcard-matching frames and nothing else', () => {
+    const bridge = attachWebViewBridge(
+      ref,
+      ['https://*.example.com'],
+      processor
+    );
+    // iOS reports the frame's full URL, Android its origin.
+    bridge.onMessage(
+      bridgeMessage('m1', 'https://pay.uat.example.com/checkout?x=1')
+    );
+    bridge.onMessage(bridgeMessage('m2', 'https://pay.uat.example.com'));
+    bridge.onMessage(bridgeMessage('m3', 'https://example.com/'));
+    bridge.onMessage(bridgeMessage('m4', 'https://evilexample.com/'));
+    bridge.onMessage(bridgeMessage('m5', 'https://a.example.com:8443/'));
+    bridge.onMessage(bridgeMessage('m6', 'https://evil.com\\.a.example.com/'));
+    expect(received.map((e) => e.messageId)).toEqual(['m1', 'm2']);
+    // The reply script carries the wildcard rule for the page-side guard.
+    expect(injected[0]).toContain(JSON.stringify(['https://*.example.com']));
   });
 
   it('accepts bracketed IPv6 loopback without a cleartext warning', () => {

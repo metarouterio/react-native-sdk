@@ -1,3 +1,5 @@
+import { ORIGIN_MATCHER_JS } from './originRules';
+
 export const DEFAULT_BRIDGE_OBJECT_NAME = 'metarouterBridge';
 
 /**
@@ -28,7 +30,8 @@ export const WRAPPER_VERSION = '1.0.0';
  *   an envelope — minting `messageId` and stamping the page facts at call time
  *   — and posts it as a JSON string. `messageId` must be minted here: an id
  *   assigned at receipt would give two deliveries of one message two ids.
- * - Self-checks `location.origin` against the allowlist and defines nothing on
+ * - Self-checks `location.origin` against the allowlist (exact and `*.`
+ *   subdomain rules, via `ORIGIN_MATCHER_JS`) and defines nothing on
  *   other pages. `react-native-webview` has no origin-scoped channel, so this
  *   check plus the SDK's check of the sending frame's URL carry the security
  *   model together, as on iOS.
@@ -59,13 +62,10 @@ export function buildBridgeWrapperScript(
   return `(function() {
   'use strict';
   var ALLOWED_ORIGINS = ${originsJsArray};
-  // A plain loop, not indexOf: on Android the page's own scripts can run
-  // first, and a patched Array.prototype.indexOf would pass any origin.
-  var allowed = false;
-  for (var i = 0; i < ALLOWED_ORIGINS.length; i++) {
-    if (ALLOWED_ORIGINS[i] === location.origin) { allowed = true; }
-  }
-  if (!allowed) { return; }
+  // No prototype methods in the matcher: on Android the page's own scripts
+  // can run first, and a patched indexOf or slice would pass any origin.
+  var originAllowed = ${ORIGIN_MATCHER_JS};
+  if (!originAllowed(ALLOWED_ORIGINS, location.origin)) { return; }
   if (window.${bridgeObjectName}) { return; }
 
   if (!window.${NATIVE_CHANNEL_NAME}) {
@@ -158,9 +158,9 @@ export function buildReplyScript(
   allowedOrigins: readonly string[]
 ): string {
   const channel = `window.${NATIVE_CHANNEL_NAME}`;
-  // A plain loop rather than indexOf, which the page can patch (see the
-  // wrapper).
-  return `(function() { var o = ${JSON.stringify(allowedOrigins)}; for (var i = 0; i < o.length; i++) { if (o[i] === location.origin) { if (${channel} && typeof ${channel}.onmessage === 'function') { ${channel}.onmessage({ data: ${jsStringLiteral(replyJson)} }); } return; } } })(); true;`;
+  // The same prototype-free matcher as the wrapper, which the page cannot
+  // patch to pass.
+  return `(function() { var originAllowed = ${ORIGIN_MATCHER_JS}; if (!originAllowed(${JSON.stringify(allowedOrigins)}, location.origin)) { return; } if (${channel} && typeof ${channel}.onmessage === 'function') { ${channel}.onmessage({ data: ${jsStringLiteral(replyJson)} }); } })(); true;`;
 }
 
 /**

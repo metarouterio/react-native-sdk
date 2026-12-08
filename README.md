@@ -240,7 +240,7 @@ The analytics client provides the following methods:
 - `setAdvertisingId(advertisingId: string)`: Set the advertising identifier (IDFA on iOS, GAID on Android) for ad tracking. See [Advertising ID](#advertising-id-idfagaid) section for usage and compliance requirements
 - `clearAdvertisingId()`: Clear the advertising identifier from storage and context. Useful for GDPR/CCPA compliance when users opt out of ad tracking
 - `getAnonymousId(): Promise<string>`: Returns the current anonymous ID. Async, never returns null — guaranteed to resolve a string after `init()`
-- `attachWebView(webViewRef, allowedOrigins: string[])`: Bridge a `react-native-webview` WebView so its pages' events are sent through the SDK. Returns props to spread onto the `<WebView>`. See [WebView Bridge](#webview-bridge)
+- `attachWebView(webViewRef, allowedOrigins: string[])`: Bridge a `react-native-webview` WebView so its pages' events are sent through the SDK. Returns props to spread onto the `<WebView>`. Origins are exact (`https://www.example.com`) or subdomain wildcards (`https://*.example.com`). See [WebView Bridge](#webview-bridge)
 - `getSessionId(): Promise<string | null>`: Returns the current session ID, or `null` before the first event has been sent this launch. Never waits for initialization and never extends the session. See [Session Tracking](#session-tracking)
 - `registerConsentCategories(categories)`, `setConsent(consent): boolean`, `getConsent()`, `clearConsent()`, `subscribeToConsent(handler): () => void`: Consent state stamped at `context.consent` on every event. See [Consent](#consent)
 - `setProviderContext(provider: string, key: string, value: unknown): boolean`: Stamp a value at `context.providers.<provider>.<key>` on every event. Persisted, survives `reset()`, usable before initialization. `null` or `undefined` removes the key. Returns `false` when the write is rejected. See [Provider Context](#provider-context)
@@ -446,7 +446,25 @@ function CheckoutScreen() {
 - Calling `attachWebView` on every render is fine, and so is calling it before `createAnalyticsClient` has finished initializing: messages that arrive before then are answered `not_ready`. The bridge keeps working across `reset()` and re-initialization.
 - If the app already sets `injectedJavaScriptBeforeContentLoaded`, join the two scripts (`bridge.injectedJavaScriptBeforeContentLoaded + yourScript`). When the attach is refused the bridge script is empty, so the join stays safe.
 
-Origins must be explicit `scheme://host[:port]` rules — no wildcards, paths or trailing slashes. Scheme and host are case-insensitive and default ports are ignored. Invalid rules are refused with a warning, and the returned props then do nothing. Origin scoping is the bridge's security boundary: it keeps other pages loaded in the same WebView (ads, redirects) from injecting events. `react-native-webview` does not scope its message channel to origins, so the SDK enforces the allowlist in two places: the injected wrapper defines nothing on other pages, and every message's sending-frame URL is checked — a message from any other origin is ignored without a reply. Messages must also carry a random token that the injected wrapper holds, as a second layer against frames that never received the wrapper. The token is not a secret from scripts on an allowed page (they are trusted already, and can call the bridge directly). Cleartext `http` origins log a warning unless the host is loopback.
+Each origin is either an exact `scheme://host[:port]` rule or a subdomain wildcard `scheme://*.domain[:port]` — no paths or trailing slashes. Scheme and host are case-insensitive and default ports are ignored.
+
+```ts
+analytics.attachWebView(webViewRef, [
+  'https://example.com', // the bare domain itself
+  'https://*.example.com', // www.example.com, pay.uat.example.com, …
+]);
+```
+
+A wildcard matches subdomains at any depth but never the bare domain (list it separately if pages load from it), and only on a label boundary: `https://*.example.com` does not match `https://badexample.com`. Scheme and port must match exactly, as for exact rules. A bare `*`, a `*` anywhere but the leading label (`https://www.*`), and a wildcard over a single label (`https://*.com`) are invalid. Only use a wildcard for a domain you control, and only when you trust **every** subdomain under it: a wildcard also admits subdomains that serve user content or that could be taken over (a dangling DNS record), and the SDK does not know which multi-label suffixes are shared, so a rule like `https://*.co.uk` or `https://*.github.io` would be accepted and let unrelated sites' pages send events.
+
+A few format details:
+- Write internationalized domains in punycode: `https://*.xn--bcher-kva.de`, not `https://*.bücher.de` (a non-ASCII rule is invalid and the whole list is refused).
+- Hostnames with an underscore (`https://a_b.example.com`) are not supported: they never match a wildcard and are invalid as exact rules, on every MetaRouter SDK.
+- Ports are written without leading zeros (`:8443`, not `:08443`); a rule without a port matches the scheme's default port only.
+
+If **any** rule is invalid, the whole list is refused with a warning (`attachWebView rejects invalid origin rules`), and the returned props then do nothing.
+
+Origin scoping is the bridge's security boundary: it keeps other pages loaded in the same WebView (ads, redirects) from injecting events. `react-native-webview` does not scope its message channel to origins, so the SDK enforces the allowlist, with the same matching rules, in two places: the injected wrapper defines nothing on other pages, and every message's sending-frame URL is checked — a message from any other origin is ignored without a reply. Messages must also carry a random token that the injected wrapper holds, as a second layer against frames that never received the wrapper. The token is not a secret from scripts on an allowed page (they are trusted already, and can call the bridge directly). Cleartext `http` origins log a warning unless the host is loopback.
 
 ### What the page sees
 
