@@ -2,6 +2,11 @@ import uuid from 'react-native-uuid';
 import { log, warn } from '../utils/logger';
 import { isBridgeSupported } from './webViewSupport';
 import { isLoopbackHost } from '../utils/initOptions';
+import {
+  isValidOriginRule,
+  originMatches,
+  originRuleHost,
+} from './originRules';
 import type { BridgeMessageProcessor } from './bridgeMessageProcessor';
 import {
   BRIDGE_MESSAGE_PREFIX,
@@ -14,12 +19,6 @@ import type {
   WebViewMessageEventLike,
   WebViewRefLike,
 } from '../types';
-
-// Origin rules must be scheme://host[:port] — anything else (paths, trailing
-// slashes, wildcards) silently never matches the exact-origin checks. The host
-// alternation carries bracketed IPv6 literals so http://[::1]:3000 reaches the
-// loopback check instead of being rejected as malformed.
-const ORIGIN_RULE = /^https?:\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:\d+)?$/;
 
 // Origin of a message's sending frame. react-native-webview reports a full URL
 // on iOS (frameInfo.request.URL) and the origin on Android (sourceOrigin).
@@ -87,7 +86,6 @@ const MAX_CACHED_ATTACHMENTS = 8;
 interface Attachment {
   script: string;
   origins: string[];
-  allowed: Set<string>;
 }
 
 const states = new WeakMap<BridgeMessageProcessor, BridgeState>();
@@ -146,7 +144,7 @@ function validate(allowedOrigins: readonly string[]): Attachment | null {
   if (allowedOrigins.some((o) => typeof o !== 'string')) {
     warnOnce(
       '<non-string>',
-      'attachWebView rejects non-string origin rules — use explicit scheme://host[:port] strings.'
+      'attachWebView rejects non-string origin rules — use scheme://host[:port] or scheme://*.domain[:port] strings.'
     );
     return null;
   }
@@ -155,18 +153,22 @@ function validate(allowedOrigins: readonly string[]): Attachment | null {
   // does not have.
   const origins = allowedOrigins.map(normalizeOrigin);
   const key = JSON.stringify(origins);
-  const invalid = origins.filter((o) => !ORIGIN_RULE.test(o));
+  const invalid = origins.filter((o) => !isValidOriginRule(o));
   if (invalid.length > 0) {
-    // Origin scoping is the bridge's security boundary; a wildcard would let
-    // any page loaded in this WebView inject events into the queue.
+    // Origin scoping is the bridge's security boundary; a bare wildcard would
+    // let any page loaded in this WebView inject events into the queue. One
+    // bad rule rejects the whole attach rather than silently bridging a
+    // narrower allowlist than intended.
     warnOnce(
       key,
-      `attachWebView rejects invalid origin rules ${JSON.stringify(invalid)} — use explicit scheme://host[:port] origins.`
+      `attachWebView rejects invalid origin rules ${JSON.stringify(invalid)} — use scheme://host[:port] or scheme://*.domain[:port] origins.`
     );
     return null;
   }
+  // A wildcard is checked by its domain; only exact loopback hosts skip the
+  // warning, so http://*.dev.localhost warns, as on iOS.
   const insecure = origins.filter(
-    (o) => o.startsWith('http://') && !isLoopbackHost(ORIGIN_RULE.exec(o)![1]!)
+    (o) => o.startsWith('http://') && !isLoopbackHost(originRuleHost(o)!)
   );
   if (insecure.length > 0) {
     // A cleartext origin is spoofable in transit and the origin check then
@@ -176,7 +178,7 @@ function validate(allowedOrigins: readonly string[]): Attachment | null {
       `attachWebView: cleartext origin rules ${JSON.stringify(insecure)} — use https origins outside local development.`
     );
   }
-  return { script: '', origins, allowed: new Set(origins) };
+  return { script: '', origins };
 }
 
 /**
@@ -243,7 +245,7 @@ export function attachWebViewBridge(
       `WebView bridge attached (origins=${JSON.stringify(attachment.origins)})`
     );
   }
-  const { script, origins, allowed } = attachment;
+  const { script, origins } = attachment;
 
   const onMessage = (event: WebViewMessageEventLike): boolean => {
     const data = event?.nativeEvent?.data;
@@ -257,7 +259,7 @@ export function attachWebViewBridge(
       return true;
     }
     const origin = originOf(event.nativeEvent.url);
-    if (origin === null || !allowed.has(origin)) {
+    if (origin === null || !originMatches(origin, origins)) {
       log(
         `WebView bridge dropped message from non-allowlisted origin ${origin}`
       );
