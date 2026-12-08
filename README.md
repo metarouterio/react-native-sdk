@@ -455,7 +455,14 @@ analytics.attachWebView(webViewRef, [
 ]);
 ```
 
-A wildcard matches subdomains at any depth but never the bare domain (list it separately if pages load from it), and only on a label boundary: `https://*.example.com` does not match `https://badexample.com`. Scheme and port must match exactly, as for exact rules. A bare `*`, a `*` anywhere but the leading label (`https://www.*`), and a wildcard over a single label (`https://*.com`) are invalid. Only use a wildcard for a domain you control: the SDK does not know which multi-label suffixes are shared, so a rule like `https://*.co.uk` or `https://*.github.io` would be accepted and let unrelated sites' pages send events. If **any** rule is invalid, the whole list is refused with a warning (`attachWebView rejects invalid origin rules`), and the returned props then do nothing.
+A wildcard matches subdomains at any depth but never the bare domain (list it separately if pages load from it), and only on a label boundary: `https://*.example.com` does not match `https://badexample.com`. Scheme and port must match exactly, as for exact rules. A bare `*`, a `*` anywhere but the leading label (`https://www.*`), and a wildcard over a single label (`https://*.com`) are invalid. Only use a wildcard for a domain you control, and only when you trust **every** subdomain under it: a wildcard also admits subdomains that serve user content or that could be taken over (a dangling DNS record), and the SDK does not know which multi-label suffixes are shared, so a rule like `https://*.co.uk` or `https://*.github.io` would be accepted and let unrelated sites' pages send events.
+
+A few format details:
+- Write internationalized domains in punycode: `https://*.xn--bcher-kva.de`, not `https://*.bücher.de` (a non-ASCII rule is invalid and the whole list is refused).
+- Hostnames with an underscore (`https://a_b.example.com`) are not supported: they never match a wildcard and are invalid as exact rules, on every MetaRouter SDK.
+- Ports are written without leading zeros (`:8443`, not `:08443`); a rule without a port matches the scheme's default port only.
+
+If **any** rule is invalid, the whole list is refused with a warning (`attachWebView rejects invalid origin rules`), and the returned props then do nothing.
 
 Origin scoping is the bridge's security boundary: it keeps other pages loaded in the same WebView (ads, redirects) from injecting events. `react-native-webview` does not scope its message channel to origins, so the SDK enforces the allowlist, with the same matching rules, in two places: the injected wrapper defines nothing on other pages, and every message's sending-frame URL is checked — a message from any other origin is ignored without a reply. Messages must also carry a random token that the injected wrapper holds, as a second layer against frames that never received the wrapper. The token is not a secret from scripts on an allowed page (they are trusted already, and can call the bridge directly). Cleartext `http` origins log a warning unless the host is loopback.
 

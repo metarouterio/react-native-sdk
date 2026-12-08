@@ -4,6 +4,7 @@ import {
   originMatches,
   ORIGIN_MATCHER_JS,
 } from './originRules';
+import { normalizeOrigin } from './webViewBridge';
 
 // Shared origin-rule vectors, verbatim from the iOS SDK's OriginRulesTests so
 // all three bridges agree on what a rule means. Every match case runs through
@@ -18,6 +19,8 @@ const VALID_RULES = [
   'https://*.uat.example.dev',
   'https://*.example.com:8443',
   'https://*.example.co.uk',
+  'https://*.xn--bcher-kva.de', // punycode domain
+  'https://example.com:65535',
 ];
 
 const INVALID_RULES = [
@@ -37,6 +40,11 @@ const INVALID_RULES = [
   'ftp://*.example.com',
   'https://www.example.com/',
   'www.example.com',
+  'https://*.example.com:0443', // leading-zero port: would never match
+  'https://www.example.com:0443',
+  'https://example.com:0',
+  'https://*.bücher.de', // non-ASCII: use punycode
+  'https://bücher.de',
 ];
 
 const MATCH_CASES: [string[], string, boolean][] = [
@@ -63,6 +71,12 @@ const MATCH_CASES: [string[], string, boolean][] = [
   [['https://*.example.com:8443'], 'https://a.example.com:8443', true],
   [['https://*.example.com:8443'], 'https://a.example.com', false],
   [['https://*.example.com:8443'], 'https://a.example.com:9443', false],
+  // only whole ASCII labels stand in for `*`
+  [['https://*.example.com'], 'https://a.example.com.', false], // trailing dot
+  [['https://*.example.com'], 'https://.example.com', false], // empty head
+  [['https://*.example.com'], 'https://a_b.example.com', false], // underscore
+  [['https://*.example.com'], 'https://xn--bcher-kva.example.com', true], // punycode head
+  [['https://*.xn--bcher-kva.de'], 'https://shop.xn--bcher-kva.de', true],
   // non-origins a page can report
   [['https://*.example.com'], 'null', false],
   [['https://*.example.com'], '', false],
@@ -121,6 +135,19 @@ describe('origin rules', () => {
       expect(jsMatcher()(rules, origin)).toBe(expected);
     }
   );
+
+  it('wildcard rules normalize like exact rules', () => {
+    expect(
+      ['HTTPS://*.EXAMPLE.COM:443', 'HTTP://*.Example.com:80'].map(
+        normalizeOrigin
+      )
+    ).toEqual(['https://*.example.com', 'http://*.example.com']);
+    expect(
+      originMatches('https://a.example.com', [
+        normalizeOrigin('HTTPS://*.EXAMPLE.COM:443'),
+      ])
+    ).toBe(true);
+  });
 
   it('page matcher ignores patched prototype methods', () => {
     // On Android the page's scripts can run before the wrapper; patching what
